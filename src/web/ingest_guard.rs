@@ -267,6 +267,8 @@ pub enum IngestEndpoint {
     ContributeTomestoneJobs,
     ContributeTomestoneResults,
     ContributeTomestoneLeasesAbandon,
+    PluginListingsEnrichment,
+    PluginPartyEnrichment,
 }
 
 impl IngestEndpoint {
@@ -300,6 +302,8 @@ impl IngestEndpoint {
             Self::ContributeTomestoneJobs => "contribute_tomestone_jobs",
             Self::ContributeTomestoneResults => "contribute_tomestone_results",
             Self::ContributeTomestoneLeasesAbandon => "contribute_tomestone_leases_abandon",
+            Self::PluginListingsEnrichment => "plugin_listings_enrichment",
+            Self::PluginPartyEnrichment => "plugin_party_enrichment",
         }
     }
 
@@ -315,6 +319,8 @@ impl IngestEndpoint {
             Self::ContributeTomestoneJobs => limits.tomestone_jobs_per_minute,
             Self::ContributeTomestoneResults => limits.tomestone_results_per_minute,
             Self::ContributeTomestoneLeasesAbandon => limits.tomestone_results_per_minute,
+            Self::PluginListingsEnrichment => limits.plugin_listings_enrichment_per_minute,
+            Self::PluginPartyEnrichment => limits.plugin_party_enrichment_per_minute,
         }
     }
 }
@@ -338,6 +344,7 @@ pub enum CapabilityScope {
     TomestoneJobs,
     TomestoneResults,
     TomestoneLeasesAbandon,
+    PluginEnrichment,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -746,7 +753,7 @@ fn parse_forwarded_for_header(raw: &str) -> Option<IpAddr> {
         .and_then(|first| first.parse::<IpAddr>().ok())
 }
 
-fn has_valid_relay_secret(headers: &HeaderMap, expected_secret: &str) -> bool {
+pub(crate) fn has_valid_relay_secret(headers: &HeaderMap, expected_secret: &str) -> bool {
     if expected_secret.is_empty() {
         return false;
     }

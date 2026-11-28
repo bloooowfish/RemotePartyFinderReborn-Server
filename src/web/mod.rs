@@ -32,6 +32,7 @@ mod contribute;
 mod fflogs_ingest;
 pub mod ingest_guard;
 mod parse_ingest_common;
+mod plugin_enrichment;
 pub mod routes;
 mod state;
 #[cfg(test)]
@@ -67,6 +68,17 @@ async fn shutdown_signal() {
     tracing::info!("shutdown signal received, gracefully shutting down HTTP server");
 }
 
+async fn wait_for_shutdown(mut rx: watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+}
+
 pub async fn start(config: Arc<Config>) -> Result<()> {
     let state = State::new(Arc::clone(&config)).await?;
 
@@ -83,12 +95,39 @@ pub async fn start(config: Arc<Config>) -> Result<()> {
     let mut reconcile_handle =
         background::spawn_materialized_snapshot_reconcile_task(Arc::clone(&state));
 
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    });
+
     tracing::info!("listening at {}", config.web.host);
-    let (bound_addr, server) =
-        warp::serve(routes::router(state)).bind_with_graceful_shutdown(config.web.host, shutdown_signal());
+    let (bound_addr, server) = warp::serve(routes::router(Arc::clone(&state)))
+        .bind_with_graceful_shutdown(config.web.host, wait_for_shutdown(shutdown_rx.clone()));
     tracing::info!("bound HTTP server on {bound_addr}");
+
+    let relay_server = config.web.relay_host.map(|relay_host| {
+        tracing::info!("listening for relay-only traffic at {relay_host}");
+        let (relay_bound_addr, relay_fut) = warp::serve(routes::relay_only_router(Arc::clone(&state)))
+            .bind_with_graceful_shutdown(relay_host, wait_for_shutdown(shutdown_rx.clone()));
+        tracing::info!("bound relay-only HTTP server on {relay_bound_addr}");
+        relay_fut
+    });
+
+    let http_servers = async move {
+        match relay_server {
+            Some(relay_fut) => {
+                let _ = tokio::join!(server, relay_fut);
+            }
+            None => {
+                server.await;
+            }
+        }
+    };
+    tokio::pin!(http_servers);
+
     tokio::select! {
-        _ = server => Ok(()),
+        _ = &mut http_servers => Ok(()),
         result = &mut stats_handle => {
             Err(background::format_supervised_task_exit("stats_task", result))
         }
@@ -146,6 +185,7 @@ pub struct State {
     pub max_body_bytes_detail_batch: u64,
     pub max_body_bytes_fflogs_results: u64,
     pub max_body_bytes_tomestone_results: u64,
+    pub max_body_bytes_plugin_enrichment: u64,
     pub max_multiple_batch_size: usize,
     pub max_players_batch_size: usize,
     pub max_fflogs_results_batch_size: usize,
@@ -186,6 +226,8 @@ pub struct State {
     pub tomestone_leases_abandoned_total: AtomicU64,
     /// total number of Tomestone lease abandon items rejected by validation
     pub tomestone_leases_abandon_rejected_total: AtomicU64,
+    /// short-lived priority boost map for non-self-leased cache-miss members from plugin requests
+    pub plugin_priority_content_ids: RwLock<HashMap<u64, DateTime<Utc>>>,
     /// periodic monitor snapshot interval (seconds). set 0 to disable.
     pub monitor_snapshot_interval_seconds: u64,
 }
@@ -294,6 +336,8 @@ pub struct IngestRateLimits {
     pub fflogs_results_per_minute: u32,
     pub tomestone_jobs_per_minute: u32,
     pub tomestone_results_per_minute: u32,
+    pub plugin_listings_enrichment_per_minute: u32,
+    pub plugin_party_enrichment_per_minute: u32,
 }
 
 impl IngestRateLimits {
@@ -307,6 +351,8 @@ impl IngestRateLimits {
             fflogs_results_per_minute: 1800,
             tomestone_jobs_per_minute: 600,
             tomestone_results_per_minute: 1800,
+            plugin_listings_enrichment_per_minute: 1200,
+            plugin_party_enrichment_per_minute: 2400,
         }
     }
 }

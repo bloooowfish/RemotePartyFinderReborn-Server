@@ -207,3 +207,96 @@ fn materialized_snapshot_cas_filter_rejects_stale_or_same_payload_overwrites() {
         }
     );
 }
+
+#[test]
+fn public_snapshot_json_omits_members_and_keeps_leader_parse_and_progress() {
+    use crate::listing::{
+        ConditionFlags, DutyCategory, DutyFinderSettingsFlags, DutyType, LootRuleFlags,
+        ObjectiveFlags, PartyFinderListing, SearchAreaFlags,
+    };
+    use crate::listings_render::{ParseDisplay, ProgressDisplay, RenderableListing};
+    use crate::listing_container::QueriedListing;
+    use crate::parse_resolver::ParseSource;
+    use sestring::SeString;
+
+    let make_listing = |num_parties: u8, slots_available: u8| PartyFinderListing {
+        id: 777,
+        content_id_lower: 101,
+        name: SeString::parse(b"Leader Player").unwrap(),
+        description: SeString::parse(b"Clear").unwrap(),
+        created_world: 73,
+        home_world: 73,
+        current_world: 73,
+        category: DutyCategory::HighEndDuty,
+        duty: 1010,
+        duty_type: DutyType::Normal,
+        pf_category_high_end: false,
+        cfc_excel_high_end: false,
+        client_high_end_duty: false,
+        beginners_welcome: false,
+        seconds_remaining: 1200,
+        min_item_level: 0,
+        num_parties,
+        slots_available,
+        last_server_restart: 0,
+        objective: ObjectiveFlags::DUTY_COMPLETION,
+        conditions: ConditionFlags::empty(),
+        duty_finder_settings: DutyFinderSettingsFlags::empty(),
+        loot_rules: LootRuleFlags::empty(),
+        search_area: SearchAreaFlags::empty(),
+        slots: Vec::new(),
+        jobs_present: vec![19, 24],
+        member_content_ids: vec![101, 202],
+        member_jobs: vec![19, 24],
+        detail_slot_flags: Vec::new(),
+        leader_content_id: 101,
+    };
+
+    let now = Utc::now();
+    let container = ApiReadableListingContainer::from_renderable(RenderableListing {
+        container: QueriedListing {
+            created_at: now,
+            updated_at: now,
+            updated_minute: now,
+            time_left: 600.0,
+            expires_at_timestamp: Some(1_778_069_000),
+            listing: make_listing(1, 8),
+        },
+        leader_parse: ParseDisplay::new(
+            Some(95),
+            "parse-pink".to_string(),
+            None,
+            "parse-none".to_string(),
+            false,
+            false,
+            false,
+            false,
+            ParseSource::Plugin,
+        ),
+        leader_progress: ProgressDisplay {
+            final_boss_percentage: None,
+            final_boss_phase: None,
+            final_clear_count: Some(4),
+            phase_progress: Vec::new(),
+        },
+    });
+
+    let serialized = serde_json::to_value(&container).expect("container should serialize");
+    let listing_json = &serialized["listing"];
+    assert!(
+        listing_json.get("members").is_none(),
+        "public snapshot JSON must omit members"
+    );
+    assert_eq!(listing_json["leader_parse"]["primary_percentile"], 95);
+    assert_eq!(listing_json["leader_parse"]["primary_color_class"], "parse-pink");
+    assert_eq!(listing_json["leader_progress"]["final_clear_count"], 4);
+    assert_eq!(listing_json["is_alliance_view"], false);
+
+    let alliance_by_slots =
+        ApiReadableListing::from_parts(make_listing(1, 16), ParseDisplay::default(), ProgressDisplay::default());
+    assert!(alliance_by_slots.is_alliance_view);
+
+    let alliance_by_parties =
+        ApiReadableListing::from_parts(make_listing(3, 8), ParseDisplay::default(), ProgressDisplay::default());
+    assert!(alliance_by_parties.is_alliance_view);
+}

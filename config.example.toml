@@ -2,6 +2,9 @@
 
 # Network
 host = "127.0.0.1:8000"
+# Optional secondary listener that enforces x-rpf-relay-secret on every request
+# (suitable for exposing exclusively behind a reverse tunnel such as Tailscale Funnel).
+# relay_host = "127.0.0.1:8001"
 
 # FFLogs job scheduling
 fflogs_jobs_limit = 30

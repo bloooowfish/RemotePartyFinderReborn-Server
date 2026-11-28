@@ -18,10 +18,9 @@ use crate::listing::{
     ConditionFlags, DutyCategory, DutyFinderSettingsFlags, DutyType, JobFlags, LootRuleFlags,
     ObjectiveFlags, PartyFinderListing, PartyFinderSlot, SearchAreaFlags,
 };
-use crate::listings_render::{ParseDisplay, ProgressDisplay, RenderableMember};
+use crate::listings_render::ParseDisplay;
 use crate::listings_snapshot::ApiReadableListing;
 use crate::parse_resolver::ParseSource;
-use crate::player::Player;
 use crate::web::{
     CachedListingsSnapshot, IngestRateLimits, IngestSecurityConfig, ListingsRevisionWebhook,
     ListingsSnapshotCacheState, State,
@@ -157,6 +156,7 @@ async fn test_state_with_ingest_skew(
         max_body_bytes_detail_batch: 1024,
         max_body_bytes_fflogs_results: 1024,
         max_body_bytes_tomestone_results: 1024,
+        max_body_bytes_plugin_enrichment: 32 * 1024,
         max_multiple_batch_size: 10,
         max_players_batch_size: 10,
         max_fflogs_results_batch_size: 10,
@@ -186,6 +186,8 @@ async fn test_state_with_ingest_skew(
                 fflogs_results_per_minute: 60,
                 tomestone_jobs_per_minute: 60,
                 tomestone_results_per_minute: 60,
+                plugin_listings_enrichment_per_minute: 60,
+                plugin_party_enrichment_per_minute: 120,
             },
             open_aggregate_rate_limits: IngestRateLimits::default_open_aggregate(),
         },
@@ -208,6 +210,7 @@ async fn test_state_with_ingest_skew(
         tomestone_results_rejected_total: Default::default(),
         tomestone_leases_abandoned_total: Default::default(),
         tomestone_leases_abandon_rejected_total: Default::default(),
+        plugin_priority_content_ids: Default::default(),
         monitor_snapshot_interval_seconds: 0,
     })
 }
@@ -270,26 +273,6 @@ fn signed_refresh_headers_at(
     headers
 }
 
-fn sample_renderable_member(party_index: u8, parse: ParseDisplay) -> RenderableMember {
-    RenderableMember {
-        job_id: 19,
-        player: Player {
-            content_id: 42,
-            name: "Neutral Member".to_string(),
-            home_world: 73,
-            current_world: 73,
-            last_seen: Utc::now(),
-            seen_count: 1,
-            account_id: "-1".to_string(),
-        },
-        parse,
-        progress: ProgressDisplay::default(),
-        slot_index: 0,
-        party_index,
-        identity_fallback: false,
-    }
-}
-
 #[test]
 fn api_listing_uses_display_slot_model_for_alliance_layouts() {
     let mut source = sample_listing();
@@ -299,7 +282,6 @@ fn api_listing_uses_display_slot_model_for_alliance_layouts() {
 
     let listing = ApiReadableListing::from_parts(
         source,
-        Vec::new(),
         Default::default(),
         Default::default(),
     );
@@ -321,7 +303,6 @@ fn api_listing_high_end_uses_server_authoritative_duty_metadata() {
     known_high_end.client_high_end_duty = false;
     let known_high_end_json = serde_json::to_value(ApiReadableListing::from_parts(
         known_high_end,
-        Vec::new(),
         Default::default(),
         Default::default(),
     ))
@@ -336,7 +317,6 @@ fn api_listing_high_end_uses_server_authoritative_duty_metadata() {
     known_non_high_end.cfc_excel_high_end = true;
     let known_non_high_end_json = serde_json::to_value(ApiReadableListing::from_parts(
         known_non_high_end,
-        Vec::new(),
         Default::default(),
         Default::default(),
     ))
@@ -347,7 +327,6 @@ fn api_listing_high_end_uses_server_authoritative_duty_metadata() {
     unknown_duty_high_end.category = DutyCategory::HighEndDuty;
     let unknown_duty_high_end_json = serde_json::to_value(ApiReadableListing::from_parts(
         unknown_duty_high_end,
-        Vec::new(),
         Default::default(),
         Default::default(),
     ))
@@ -371,7 +350,6 @@ fn api_listing_serializes_language_neutral_text_tokens() {
 
     let serialized = serde_json::to_value(ApiReadableListing::from_parts(
         listing,
-        Vec::new(),
         Default::default(),
         Default::default(),
     ))
@@ -410,18 +388,7 @@ fn api_listing_serializes_language_neutral_text_tokens() {
 }
 
 #[test]
-fn api_listing_serializes_neutral_member_display_state() {
-    let hidden_fallback_parse = ParseDisplay::new(
-        Some(84),
-        "parse-purple".to_string(),
-        None,
-        "parse-none".to_string(),
-        false,
-        false,
-        true,
-        false,
-        ParseSource::Plugin,
-    );
+fn api_listing_omits_members_and_serializes_neutral_leader_display_state() {
     let hidden_leader_parse = ParseDisplay::new(
         None,
         "parse-none".to_string(),
@@ -436,19 +403,17 @@ fn api_listing_serializes_neutral_member_display_state() {
 
     let serialized = serde_json::to_value(ApiReadableListing::from_parts(
         sample_listing(),
-        vec![sample_renderable_member(1, hidden_fallback_parse)],
         hidden_leader_parse,
         Default::default(),
     ))
     .expect("api listing should serialize");
 
-    let member = &serialized["members"][0];
     assert!(
-        member.get("party_label").is_none(),
-        "snapshot should expose party_index, not localized alliance labels"
+        serialized.get("members").is_none(),
+        "public snapshot listing must omit members array"
     );
-    assert_eq!(member["parse"]["originally_hidden"], json!(true));
     assert_eq!(serialized["leader_parse"]["originally_hidden"], json!(true));
+    assert_eq!(serialized["is_alliance_view"], json!(true));
 }
 
 #[tokio::test]

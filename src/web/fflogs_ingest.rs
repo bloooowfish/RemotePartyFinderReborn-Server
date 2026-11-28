@@ -16,7 +16,7 @@ use super::parse_ingest_common::{
     authorize_jobs_request, count_active_client_leases, first_valid_listing_world,
     has_valid_parse_result_bounds, lease_matches, parse_results_response,
     payload_too_large_response, release_committed_leases, snapshot_active_leases,
-    ParseLeaseAbandonResponse, ParseResultsResponse,
+    snapshot_prioritized_content_ids, ParseLeaseAbandonResponse, ParseResultsResponse,
 };
 use super::{State, FFLOGS_LEASE_TTL_MINUTES};
 use crate::listing_container::QueriedListing;
@@ -39,18 +39,19 @@ use failure_state::{
     TOMESTONE_NO_DATA_REASON, UPSTREAM_TRANSIENT_ERROR_REASON, WORKER_BATCH_LIMIT_OVERFLOW_REASON,
     WORKER_CYCLE_ABORTED_REASON, WORKER_SHUTDOWN_DEFERRED_REASON,
 };
+pub(super) use failure_state::get_final_failure_keys;
 use failure_state::{
-    clear_fflogs_failure_states_batch, fflogs_failure_state_clear_filter, get_final_failure_keys,
+    clear_fflogs_failure_states_batch, fflogs_failure_state_clear_filter,
     record_failure_states_batch, release_valid_abandoned_leases, validate_abandoned_leases,
 };
 #[cfg(test)]
 use jobs::{
     active_fflogs_fetch_candidates, append_fflogs_jobs_for_players, FflogsJobAppendContext,
 };
-use jobs::{
-    active_fflogs_ranked_candidates, normalized_lease_key, try_build_fflogs_job_from_player,
-    ActiveFflogsFetchPriority,
+pub(super) use jobs::{
+    is_fflogs_zone_cache_due, normalized_lease_key, try_build_fflogs_job_from_player,
 };
+use jobs::{active_fflogs_ranked_candidates, ActiveFflogsFetchPriority};
 pub use payloads::{AbandonFflogsLease, ParseJob, ParseResult};
 use request::{fflogs_jobs_limit, fflogs_processor_kind, fflogs_worker_region};
 #[cfg(test)]
@@ -87,6 +88,7 @@ struct JobSelectionInput<'a> {
     parse_docs: &'a HashMap<u64, ParseCacheDoc>,
     final_failure_keys: &'a HashSet<(u64, u32, i32)>,
     active_leases: &'a HashSet<super::FflogsLeaseKey>,
+    prioritized_content_ids: &'a HashSet<u64>,
     hidden_cache_ttl_hours: i64,
     active_parse_refresh_minutes: i64,
     active_refresh_now: DateTime<Utc>,
@@ -222,6 +224,7 @@ fn prepare_listings_needing_fetch(
 
     raw_candidates.sort_by_key(|candidate| {
         (
+            !input.prioritized_content_ids.contains(&candidate.content_id),
             candidate.priority,
             candidate.fetched_at,
             std::cmp::Reverse(candidate.listing_updated_at),
@@ -333,6 +336,9 @@ pub async fn contribute_fflogs_jobs_handler(
         }
         snapshot_active_leases(&leases, lease_ttl, active_refresh_now)
     };
+    let prioritized_content_ids =
+        snapshot_prioritized_content_ids(&state.plugin_priority_content_ids, active_refresh_now)
+            .await;
 
     // 1. 현재 활성 파티 목록 가져오기 (1시간 이내)
     let listings = match get_current_listings(state.collection()).await {
@@ -376,6 +382,7 @@ pub async fn contribute_fflogs_jobs_handler(
         parse_docs: &parse_docs,
         final_failure_keys: &final_failure_keys,
         active_leases: &active_leases,
+        prioritized_content_ids: &prioritized_content_ids,
         hidden_cache_ttl_hours: state.fflogs_hidden_cache_ttl_hours,
         active_parse_refresh_minutes: state.fflogs_active_parse_refresh_minutes,
         active_refresh_now,

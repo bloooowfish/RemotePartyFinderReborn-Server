@@ -764,3 +764,67 @@ async fn fetch_listing_enrichment_runs_players_and_parses_concurrently_and_skips
     assert!(players.is_empty());
     assert!(parses.is_empty());
 }
+
+#[test]
+fn collect_leader_parse_content_ids_only_collects_unique_eligible_leaders() {
+    use super::collect_leader_parse_content_ids;
+    use crate::ffxiv::Language;
+    use crate::listing::DutyCategory;
+    use crate::listing_container::QueriedListing;
+    use sestring::SeString;
+
+    let now = Utc::now();
+    let make_container = |listing: crate::listing::PartyFinderListing| QueriedListing {
+        created_at: now,
+        updated_at: now,
+        updated_minute: now,
+        time_left: 600.0,
+        expires_at_timestamp: None,
+        listing,
+    };
+
+    // Eligible high-end listing with leader 101 and member 202 (member 202 must NOT be collected)
+    let eligible_1 = sample_render_listing(
+        vec![19, 24],
+        vec![19, 24],
+        vec![101, 202],
+        101,
+    );
+    // Duplicate leader 101
+    let eligible_dup = sample_render_listing(
+        vec![19, 33],
+        vec![19, 33],
+        vec![101, 303],
+        101,
+    );
+    // Leader slot empty in jobs_present -> excluded
+    let mut leader_empty = sample_render_listing(
+        vec![0, 24],
+        vec![19, 24],
+        vec![404, 505],
+        404,
+    );
+    leader_empty.id = 1002;
+    // Home world == 0 -> excluded
+    let mut zero_world = sample_render_listing(vec![19], vec![19], vec![606], 606);
+    zero_world.home_world = 0;
+    // Unknown placeholder leader name -> excluded
+    let mut unknown_name = sample_render_listing(vec![19], vec![19], vec![707], 707);
+    unknown_name.name = SeString::parse(b"Unknown Member").unwrap();
+    // Unmapped duty (non-fflogs) -> excluded
+    let mut unmapped_duty = sample_render_listing(vec![19], vec![19], vec![808], 808);
+    unmapped_duty.duty = 55;
+    unmapped_duty.category = DutyCategory::DutyRoulette;
+
+    let containers = vec![
+        make_container(eligible_1),
+        make_container(eligible_dup),
+        make_container(leader_empty),
+        make_container(zero_world),
+        make_container(unknown_name),
+        make_container(unmapped_duty),
+    ];
+
+    let ids = collect_leader_parse_content_ids(&containers, Language::English);
+    assert_eq!(ids, vec![101]);
+}

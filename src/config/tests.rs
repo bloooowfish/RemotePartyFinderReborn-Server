@@ -51,6 +51,31 @@ fn config_defaults_to_inline_listings_snapshot_source_and_safe_materialized_name
     assert_eq!(config.web.snapshot_refresh_nonce_ttl_seconds, 300);
     assert_eq!(config.web.listings_revision_webhook_url, "");
     assert_eq!(config.web.listings_revision_webhook_shared_secret, "");
+    assert_eq!(config.web.max_body_bytes_plugin_enrichment, 32 * 1024);
+    assert_eq!(
+        config
+            .web
+            .ingest_rate_limit_plugin_listings_enrichment_per_minute,
+        60
+    );
+    assert_eq!(
+        config
+            .web
+            .ingest_rate_limit_plugin_party_enrichment_per_minute,
+        120
+    );
+    assert_eq!(
+        config
+            .web
+            .ingest_rate_limit_open_plugin_listings_enrichment_per_minute,
+        1200
+    );
+    assert_eq!(
+        config
+            .web
+            .ingest_rate_limit_open_plugin_party_enrichment_per_minute,
+        2400
+    );
     config
         .validate_for_server()
         .expect("inline mode may use a blank refresh secret");
@@ -263,4 +288,41 @@ fn server_validation_allows_open_mode_defaults_with_proxy_trust_and_open_caps() 
     config
         .validate_for_server()
         .expect("default open config should validate");
+}
+
+#[test]
+fn server_validation_checks_relay_host_and_secret() {
+    let same_host: Config = toml::from_str(&minimal_config_toml(
+        "relay_host = \"127.0.0.1:0\"\ntrusted_relay_shared_secret = \"relay-secret\"",
+    ))
+    .expect("config should parse");
+    let same_err = same_host
+        .validate_for_server()
+        .expect_err("relay_host equal to host must fail");
+    assert!(same_err.to_string().contains("relay_host"));
+
+    let missing_secret: Config = toml::from_str(&minimal_config_toml(
+        "relay_host = \"127.0.0.1:8001\"",
+    ))
+    .expect("config should parse");
+    let secret_err = missing_secret
+        .validate_for_server()
+        .expect_err("relay_host without secret must fail");
+    assert!(secret_err.to_string().contains("trusted_relay_shared_secret"));
+
+    let with_relay_secret: Config = toml::from_str(&minimal_config_toml(
+        "relay_host = \"127.0.0.1:8001\"\ntrusted_relay_shared_secret = \"relay-secret\"",
+    ))
+    .expect("config should parse");
+    with_relay_secret
+        .validate_for_server()
+        .expect("relay_host with trusted_relay_shared_secret should validate");
+
+    let with_webhook_secret: Config = toml::from_str(&minimal_config_toml(
+        "relay_host = \"127.0.0.1:8001\"\nlistings_revision_webhook_shared_secret = \"webhook-secret\"",
+    ))
+    .expect("config should parse");
+    with_webhook_secret
+        .validate_for_server()
+        .expect("relay_host with webhook secret fallback should validate");
 }

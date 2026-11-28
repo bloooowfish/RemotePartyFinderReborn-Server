@@ -91,6 +91,10 @@ fn default_max_body_bytes_tomestone_results() -> u64 {
     512 * 1024
 }
 
+fn default_max_body_bytes_plugin_enrichment() -> u64 {
+    32 * 1024
+}
+
 fn default_max_multiple_batch_size() -> usize {
     200
 }
@@ -149,6 +153,14 @@ fn default_ingest_rate_limit_tomestone_results_per_minute() -> u32 {
     60
 }
 
+fn default_ingest_rate_limit_plugin_listings_enrichment_per_minute() -> u32 {
+    60
+}
+
+fn default_ingest_rate_limit_plugin_party_enrichment_per_minute() -> u32 {
+    120
+}
+
 fn default_ingest_rate_limit_open_contribute_per_minute() -> u32 {
     1800
 }
@@ -179,6 +191,14 @@ fn default_ingest_rate_limit_open_tomestone_jobs_per_minute() -> u32 {
 
 fn default_ingest_rate_limit_open_tomestone_results_per_minute() -> u32 {
     1800
+}
+
+fn default_ingest_rate_limit_open_plugin_listings_enrichment_per_minute() -> u32 {
+    1200
+}
+
+fn default_ingest_rate_limit_open_plugin_party_enrichment_per_minute() -> u32 {
+    2400
 }
 
 fn default_ingest_rate_limit_prefer_client_id() -> bool {
@@ -389,6 +409,23 @@ impl Config {
             )?;
         }
 
+        if let Some(relay_host) = self.web.relay_host {
+            if relay_host == self.web.host {
+                bail!("web.relay_host must differ from web.host");
+            }
+            let effective_relay_secret = if !self.web.trusted_relay_shared_secret.trim().is_empty()
+            {
+                self.web.trusted_relay_shared_secret.trim()
+            } else {
+                self.web.listings_revision_webhook_shared_secret.trim()
+            };
+            if effective_relay_secret.is_empty() {
+                bail!(
+                    "web.trusted_relay_shared_secret or web.listings_revision_webhook_shared_secret must be set when web.relay_host is configured"
+                );
+            }
+        }
+
         Ok(())
     }
 }
@@ -396,6 +433,8 @@ impl Config {
 #[derive(Deserialize)]
 pub struct Web {
     pub host: SocketAddr,
+    #[serde(default)]
+    pub relay_host: Option<SocketAddr>,
     #[serde(default = "default_fflogs_jobs_limit")]
     pub fflogs_jobs_limit: usize,
     #[serde(default = "default_fflogs_hidden_cache_ttl_hours")]
@@ -430,6 +469,8 @@ pub struct Web {
     pub max_body_bytes_fflogs_results: u64,
     #[serde(default = "default_max_body_bytes_tomestone_results")]
     pub max_body_bytes_tomestone_results: u64,
+    #[serde(default = "default_max_body_bytes_plugin_enrichment")]
+    pub max_body_bytes_plugin_enrichment: u64,
     #[serde(default = "default_max_multiple_batch_size")]
     pub max_multiple_batch_size: usize,
     #[serde(default = "default_max_players_batch_size")]
@@ -458,6 +499,10 @@ pub struct Web {
     pub ingest_rate_limit_tomestone_jobs_per_minute: u32,
     #[serde(default = "default_ingest_rate_limit_tomestone_results_per_minute")]
     pub ingest_rate_limit_tomestone_results_per_minute: u32,
+    #[serde(default = "default_ingest_rate_limit_plugin_listings_enrichment_per_minute")]
+    pub ingest_rate_limit_plugin_listings_enrichment_per_minute: u32,
+    #[serde(default = "default_ingest_rate_limit_plugin_party_enrichment_per_minute")]
+    pub ingest_rate_limit_plugin_party_enrichment_per_minute: u32,
     #[serde(default = "default_ingest_rate_limit_open_contribute_per_minute")]
     pub ingest_rate_limit_open_contribute_per_minute: u32,
     #[serde(default = "default_ingest_rate_limit_open_multiple_per_minute")]
@@ -474,6 +519,10 @@ pub struct Web {
     pub ingest_rate_limit_open_tomestone_jobs_per_minute: u32,
     #[serde(default = "default_ingest_rate_limit_open_tomestone_results_per_minute")]
     pub ingest_rate_limit_open_tomestone_results_per_minute: u32,
+    #[serde(default = "default_ingest_rate_limit_open_plugin_listings_enrichment_per_minute")]
+    pub ingest_rate_limit_open_plugin_listings_enrichment_per_minute: u32,
+    #[serde(default = "default_ingest_rate_limit_open_plugin_party_enrichment_per_minute")]
+    pub ingest_rate_limit_open_plugin_party_enrichment_per_minute: u32,
     #[serde(default = "default_ingest_rate_limit_prefer_client_id")]
     pub ingest_rate_limit_prefer_client_id: bool,
     #[serde(default = "default_ingest_trust_loopback_proxy_headers")]

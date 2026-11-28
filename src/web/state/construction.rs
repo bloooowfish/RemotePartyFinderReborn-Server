@@ -158,6 +158,10 @@ impl State {
                 .web
                 .max_body_bytes_tomestone_results
                 .max(1024),
+            max_body_bytes_plugin_enrichment: config
+                .web
+                .max_body_bytes_plugin_enrichment
+                .max(1024),
             max_multiple_batch_size: config.web.max_multiple_batch_size.max(1),
             max_players_batch_size: config.web.max_players_batch_size.max(1),
             max_fflogs_results_batch_size: config.web.max_fflogs_results_batch_size.max(1),
@@ -227,6 +231,14 @@ impl State {
                         .web
                         .ingest_rate_limit_tomestone_results_per_minute
                         .max(1),
+                    plugin_listings_enrichment_per_minute: config
+                        .web
+                        .ingest_rate_limit_plugin_listings_enrichment_per_minute
+                        .max(1),
+                    plugin_party_enrichment_per_minute: config
+                        .web
+                        .ingest_rate_limit_plugin_party_enrichment_per_minute
+                        .max(1),
                 },
                 open_aggregate_rate_limits: IngestRateLimits {
                     contribute_per_minute: config
@@ -261,6 +273,14 @@ impl State {
                         .web
                         .ingest_rate_limit_open_tomestone_results_per_minute
                         .max(1),
+                    plugin_listings_enrichment_per_minute: config
+                        .web
+                        .ingest_rate_limit_open_plugin_listings_enrichment_per_minute
+                        .max(1),
+                    plugin_party_enrichment_per_minute: config
+                        .web
+                        .ingest_rate_limit_open_plugin_party_enrichment_per_minute
+                        .max(1),
                 },
             },
             ingest_rate_windows: Default::default(),
@@ -282,6 +302,7 @@ impl State {
             tomestone_results_rejected_total: Default::default(),
             tomestone_leases_abandoned_total: Default::default(),
             tomestone_leases_abandon_rejected_total: Default::default(),
+            plugin_priority_content_ids: Default::default(),
             monitor_snapshot_interval_seconds: config.web.monitor_snapshot_interval_seconds,
         });
 

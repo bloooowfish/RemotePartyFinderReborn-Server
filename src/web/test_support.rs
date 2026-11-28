@@ -119,6 +119,7 @@ async fn state_with_signature_required_options(
         max_body_bytes_detail_batch: 16 * 1024,
         max_body_bytes_fflogs_results: 16 * 1024,
         max_body_bytes_tomestone_results: 16 * 1024,
+        max_body_bytes_plugin_enrichment: 32 * 1024,
         max_multiple_batch_size: 10,
         max_players_batch_size: 10,
         max_fflogs_results_batch_size: 10,
@@ -148,6 +149,8 @@ async fn state_with_signature_required_options(
                 fflogs_results_per_minute: 60,
                 tomestone_jobs_per_minute: 60,
                 tomestone_results_per_minute: 60,
+                plugin_listings_enrichment_per_minute: 60,
+                plugin_party_enrichment_per_minute: 120,
             },
             open_aggregate_rate_limits: IngestRateLimits::default_open_aggregate(),
         },
@@ -170,6 +173,7 @@ async fn state_with_signature_required_options(
         tomestone_results_rejected_total: Default::default(),
         tomestone_leases_abandoned_total: Default::default(),
         tomestone_leases_abandon_rejected_total: Default::default(),
+        plugin_priority_content_ids: Default::default(),
         monitor_snapshot_interval_seconds: 0,
     })
 }

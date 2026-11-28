@@ -107,12 +107,8 @@ pub(super) fn parse_jobs_limit(
         .unwrap_or(max_limit)
 }
 
-pub(super) fn parse_worker_region(headers: &HeaderMap, header_name: &str) -> Option<WorkerRegion> {
-    let value = headers
-        .get(header_name)
-        .and_then(|value| value.to_str().ok())?
-        .trim();
-
+pub(super) fn parse_worker_region_str(value: &str) -> Option<WorkerRegion> {
+    let value = value.trim();
     if value.eq_ignore_ascii_case("JP") {
         Some(WorkerRegion::Jp)
     } else if value.eq_ignore_ascii_case("NA") {
@@ -123,6 +119,43 @@ pub(super) fn parse_worker_region(headers: &HeaderMap, header_name: &str) -> Opt
         Some(WorkerRegion::Oc)
     } else {
         None
+    }
+}
+
+pub(super) fn parse_worker_region(headers: &HeaderMap, header_name: &str) -> Option<WorkerRegion> {
+    let value = headers
+        .get(header_name)
+        .and_then(|value| value.to_str().ok())?;
+    parse_worker_region_str(value)
+}
+
+pub(super) async fn snapshot_prioritized_content_ids(
+    priority_map: &tokio::sync::RwLock<HashMap<u64, DateTime<Utc>>>,
+    now: DateTime<Utc>,
+) -> HashSet<u64> {
+    let map = priority_map.read().await;
+    map.iter()
+        .filter_map(|(&content_id, &expires_at)| (expires_at > now).then_some(content_id))
+        .collect()
+}
+
+pub(super) async fn record_prioritized_content_ids(
+    priority_map: &tokio::sync::RwLock<HashMap<u64, DateTime<Utc>>>,
+    content_ids: &[u64],
+    now: DateTime<Utc>,
+    ttl: TimeDelta,
+) {
+    if content_ids.is_empty() {
+        return;
+    }
+
+    let expires_at = now + ttl;
+    let mut map = priority_map.write().await;
+    map.retain(|_, existing_expires_at| *existing_expires_at > now);
+    for &content_id in content_ids {
+        if content_id != 0 {
+            map.insert(content_id, expires_at);
+        }
     }
 }
 

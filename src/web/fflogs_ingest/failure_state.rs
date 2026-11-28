@@ -207,7 +207,7 @@ pub(super) fn validate_abandoned_leases(
     }
 }
 
-pub(super) async fn get_final_failure_keys(
+pub(in crate::web) async fn get_final_failure_keys(
     collection: Collection<mongodb::bson::Document>,
     content_ids: &[u64],
     processor_kind: &str,

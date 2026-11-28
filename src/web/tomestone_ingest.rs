@@ -19,11 +19,11 @@ use super::parse_ingest_common::{
     parse_results_response, parse_worker_region, payload_too_large_response,
     release_committed_leases, release_valid_abandoned_leases,
     resolve_exact_player_home_server_and_region, should_dispatch_for_worker_region,
-    snapshot_active_leases, upsert_failure_states_batch, zone_cache_from_fields, AbandonMetadata,
-    AcceptedAbandonedLease, FailureTarget, JobFailureStateDoc, ParseJob,
-    ParseLeaseAbandonResponse, ParseResultFields, ParseResultsResponse, PendingFailureState,
-    WorkerRegion, FAILURE_RETRY_COOLDOWN, TOMESTONE_CHALLENGE_COOLDOWN_REASON,
-    TOMESTONE_RATE_LIMITED_REASON,
+    snapshot_active_leases, snapshot_prioritized_content_ids, upsert_failure_states_batch,
+    zone_cache_from_fields, AbandonMetadata, AcceptedAbandonedLease, FailureTarget,
+    JobFailureStateDoc, ParseJob, ParseLeaseAbandonResponse, ParseResultFields,
+    ParseResultsResponse, PendingFailureState, WorkerRegion, FAILURE_RETRY_COOLDOWN,
+    TOMESTONE_CHALLENGE_COOLDOWN_REASON, TOMESTONE_RATE_LIMITED_REASON,
 };
 #[cfg(test)]
 use super::parse_ingest_common::{
@@ -240,7 +240,7 @@ fn validate_abandoned_tomestone_leases(
     }
 }
 
-async fn get_final_tomestone_failure_keys(
+pub(super) async fn get_final_tomestone_failure_keys(
     collection: Collection<mongodb::bson::Document>,
     content_ids: &[u64],
     processor_kind: &str,
@@ -346,7 +346,7 @@ enum ActiveTomestoneFetchPriority {
     RefreshDue,
 }
 
-fn is_tomestone_encounter_due(
+pub(super) fn is_tomestone_encounter_due(
     zone_cache: Option<&ZoneCache>,
     encounter_id: u32,
     secondary_encounter_id: Option<u32>,
@@ -480,6 +480,7 @@ fn prepare_tomestone_listings_needing_fetch(
     parse_docs: &HashMap<u64, ParseCacheDoc>,
     final_failure_keys: &HashSet<(u64, u32, i32, u32)>,
     active_leases: &HashSet<TomestoneLeaseKey>,
+    prioritized_content_ids: &HashSet<u64>,
     active_refresh_minutes: i64,
     now: DateTime<Utc>,
 ) -> (Vec<PreparedTomestoneCandidate>, Vec<u64>) {
@@ -537,6 +538,7 @@ fn prepare_tomestone_listings_needing_fetch(
 
     raw_candidates.sort_by_key(|candidate| {
         (
+            !prioritized_content_ids.contains(&candidate.content_id),
             candidate.priority,
             candidate.fetched_at,
             Reverse(candidate.listing_updated_at),
@@ -568,6 +570,28 @@ fn prepare_tomestone_listings_needing_fetch(
     (prepared, all_needing_player_ids)
 }
 
+pub(super) fn try_build_tomestone_job_from_player(
+    player: &crate::player::Player,
+    worker_region: Option<WorkerRegion>,
+    listing_anchor_world: u16,
+    fflogs_info: &crate::fflogs::FFLogsEncounter,
+    difficulty_id: i32,
+) -> Option<TomestoneJob> {
+    let (server, region) = resolve_tomestone_player_server_and_region(player)?;
+
+    if !should_dispatch_for_worker_region(worker_region, listing_anchor_world, &region) {
+        return None;
+    }
+
+    Some(build_parse_job(
+        player,
+        server,
+        region,
+        fflogs_info,
+        difficulty_id,
+    ))
+}
+
 fn assemble_tomestone_jobs(
     prepared: Vec<PreparedTomestoneCandidate>,
     players: Vec<crate::player::Player>,
@@ -590,25 +614,16 @@ fn assemble_tomestone_jobs(
         let Some(player) = players_by_content_id.get(&candidate.content_id) else {
             continue;
         };
-        let Some((server, region)) = resolve_tomestone_player_server_and_region(player) else {
-            continue;
-        };
 
-        if !should_dispatch_for_worker_region(
+        if let Some(job) = try_build_tomestone_job_from_player(
+            player,
             worker_region,
             candidate.listing_anchor_world,
-            &region,
-        ) {
-            continue;
-        }
-
-        jobs.push(build_parse_job(
-            player,
-            server,
-            region,
             candidate.fflogs_info,
             candidate.difficulty_id,
-        ));
+        ) {
+            jobs.push(job);
+        }
     }
 
     jobs
@@ -661,6 +676,8 @@ pub async fn contribute_tomestone_jobs_handler(
         }
         snapshot_active_leases(&leases, lease_ttl, now)
     };
+    let prioritized_content_ids =
+        snapshot_prioritized_content_ids(&state.plugin_priority_content_ids, now).await;
 
     let listings = match get_current_listings(state.collection()).await {
         Ok(l) => l,
@@ -704,6 +721,7 @@ pub async fn contribute_tomestone_jobs_handler(
         &parse_docs,
         &final_failure_keys,
         &active_leases,
+        &prioritized_content_ids,
         state.tomestone_active_refresh_minutes,
         now,
     );

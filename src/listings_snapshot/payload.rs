@@ -5,7 +5,7 @@ use crate::listing::{
 use crate::listing_container::QueriedListing;
 use crate::listings_render::{
     build_renderable_listings_with_policy, EnrichmentFallbackMode, ParseDisplay, ProgressDisplay,
-    RenderableListing, RenderableMember,
+    RenderableListing,
 };
 use crate::web::State;
 use anyhow::Context;
@@ -309,7 +309,6 @@ impl ApiReadableListingContainer {
     pub(crate) fn from_renderable(value: RenderableListing) -> Self {
         let RenderableListing {
             container,
-            members,
             leader_parse,
             leader_progress,
         } = value;
@@ -330,7 +329,7 @@ impl ApiReadableListingContainer {
             time_left_seconds,
             updated_at_timestamp,
             expires_at_timestamp,
-            listing: ApiReadableListing::from_parts(listing, members, leader_parse, leader_progress),
+            listing: ApiReadableListing::from_parts(listing, leader_parse, leader_progress),
         }
     }
 }
@@ -363,13 +362,12 @@ pub struct ApiReadableListing {
     pub description_badge_class: &'static str,
     pub description_badges: Vec<&'static str>,
     pub display_slots: Vec<ApiDisplaySlot>,
-    pub members: Vec<ApiReadableMember>,
     pub leader_parse: ApiParseDisplay,
     pub leader_progress: ApiProgressDisplay,
     pub is_alliance_view: bool,
 }
 
-fn reconcile_parse_and_progress(
+pub(crate) fn reconcile_parse_and_progress(
     parse: ParseDisplay,
     progress: ProgressDisplay,
 ) -> (ApiParseDisplay, ApiProgressDisplay) {
@@ -386,13 +384,11 @@ fn reconcile_parse_and_progress(
 impl ApiReadableListing {
     pub(crate) fn from_parts(
         value: PartyFinderListing,
-        members: Vec<RenderableMember>,
         leader_parse: ParseDisplay,
         leader_progress: ProgressDisplay,
     ) -> Self {
         let (description_badge_class, description_badges) = description_badges(&value);
-        let is_alliance_view =
-            value.num_parties >= 3 || members.iter().any(|member| member.party_index > 0);
+        let is_alliance_view = value.num_parties >= 3 || value.slots_available > 8;
         let (leader_parse, leader_progress) =
             reconcile_parse_and_progress(leader_parse, leader_progress);
 
@@ -423,54 +419,9 @@ impl ApiReadableListing {
             description_badge_class,
             description_badges,
             display_slots: build_display_slots(&value),
-            members: members.into_iter().map(ApiReadableMember::from).collect(),
             leader_parse,
             leader_progress,
             is_alliance_view,
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-pub struct ApiReadableMember {
-    pub name: String,
-    pub home_world: ApiReadableWorld,
-    pub job_id: u8,
-    pub job_code: Option<&'static str>,
-    pub role_class: &'static str,
-    pub parse: ApiParseDisplay,
-    pub progress: ApiProgressDisplay,
-    pub slot_index: usize,
-    pub party_index: u8,
-    pub fflogs_character_url: Option<String>,
-}
-
-impl From<RenderableMember> for ApiReadableMember {
-    fn from(value: RenderableMember) -> Self {
-        let job_code = if value.job_id == 43 {
-            Some("BST")
-        } else {
-            value.job_code()
-        };
-        let role_class = if value.job_id == 43 {
-            "dps"
-        } else {
-            value.role_class()
-        };
-        let fflogs_character_url = value.fflogs_character_url();
-        let (parse, progress) = reconcile_parse_and_progress(value.parse, value.progress);
-
-        Self {
-            name: value.player.name,
-            home_world: value.player.home_world.into(),
-            job_id: value.job_id,
-            job_code,
-            role_class,
-            parse,
-            progress,
-            slot_index: value.slot_index,
-            party_index: value.party_index,
-            fflogs_character_url,
         }
     }
 }
@@ -674,81 +625,42 @@ mod tests {
     }
 
     #[test]
-    fn api_member_phase_progress_suppresses_parse_and_boss_percentages() {
-        let member = RenderableMember {
-            job_id: 19,
-            player: crate::player::Player {
-                content_id: 1,
-                name: "Alice".to_string(),
-                home_world: 73,
-                current_world: 73,
-                last_seen: chrono::Utc::now(),
-                seen_count: 1,
-                account_id: "-1".to_string(),
-            },
-            parse: ParseDisplay::new(
-                Some(95),
-                "parse-pink".to_string(),
-                None,
-                "parse-none".to_string(),
-                false,
-                false,
-                false,
-                true,
-                crate::parse_resolver::ParseSource::Plugin,
-            ),
-            progress: ProgressDisplay {
-                final_boss_percentage: Some(76.45),
-                final_boss_phase: None,
-                final_clear_count: None,
-                phase_progress: vec![PhaseProgress {
-                    phase_key: "p2".to_string(),
-                    phase_name: "P2".to_string(),
-                    order: 2,
-                    boss_percentage: Some(75.71),
-                    display_text: "P2 75.71%".to_string(),
-                    source: Some("tomestone_api".to_string()),
-                }],
-            },
-            slot_index: 0,
-            party_index: 0,
-            identity_fallback: false,
+    fn reconcile_parse_and_progress_suppresses_parse_and_boss_percentages() {
+        let parse = ParseDisplay::new(
+            Some(95),
+            "parse-pink".to_string(),
+            None,
+            "parse-none".to_string(),
+            false,
+            false,
+            false,
+            true,
+            crate::parse_resolver::ParseSource::Plugin,
+        );
+        let progress = ProgressDisplay {
+            final_boss_percentage: Some(76.45),
+            final_boss_phase: None,
+            final_clear_count: None,
+            phase_progress: vec![PhaseProgress {
+                phase_key: "p2".to_string(),
+                phase_name: "P2".to_string(),
+                order: 2,
+                boss_percentage: Some(75.71),
+                display_text: "P2 75.71%".to_string(),
+                source: Some("tomestone_api".to_string()),
+            }],
         };
 
-        let value = ApiReadableMember::from(member);
+        let (reconciled_parse, reconciled_progress) = reconcile_parse_and_progress(parse, progress);
 
-        assert_eq!(value.parse.primary_percentile, None);
-        assert_eq!(value.parse.primary_color_class, "parse-none");
-        assert_eq!(value.parse.estimated, false);
-        assert_eq!(value.progress.final_boss_percentage, None);
-        assert_eq!(value.progress.phase_progress[0].display_text, "P2 75.71%");
-        assert!(value.fflogs_character_url.is_some());
-    }
-
-    #[test]
-    fn api_member_job_43_serializes_as_beastmaster() {
-        let member = RenderableMember {
-            job_id: 43,
-            player: crate::player::Player {
-                content_id: 1,
-                name: "Beastmaster".to_string(),
-                home_world: 73,
-                current_world: 73,
-                last_seen: chrono::Utc::now(),
-                seen_count: 1,
-                account_id: "-1".to_string(),
-            },
-            parse: ParseDisplay::default(),
-            progress: ProgressDisplay::default(),
-            slot_index: 0,
-            party_index: 0,
-            identity_fallback: false,
-        };
-
-        let api = ApiReadableMember::from(member);
-        assert_eq!(api.job_id, 43);
-        assert_eq!(api.job_code, Some("BST"));
-        assert_eq!(api.role_class, "dps");
+        assert_eq!(reconciled_parse.primary_percentile, None);
+        assert_eq!(reconciled_parse.primary_color_class, "parse-none");
+        assert!(!reconciled_parse.estimated);
+        assert_eq!(reconciled_progress.final_boss_percentage, None);
+        assert_eq!(
+            reconciled_progress.phase_progress[0].display_text,
+            "P2 75.71%"
+        );
     }
 
     #[test]
@@ -891,7 +803,6 @@ mod tests {
                 expires_at_timestamp: Some(1_778_069_000),
                 listing,
             },
-            members: Vec::new(),
             leader_parse: ParseDisplay::default(),
             leader_progress: ProgressDisplay {
                 final_boss_percentage: Some(42.5),
@@ -978,7 +889,6 @@ mod tests {
                 expires_at_timestamp: None,
                 listing,
             },
-            members: Vec::new(),
             leader_parse: ParseDisplay::default(),
             leader_progress: ProgressDisplay::default(),
         });

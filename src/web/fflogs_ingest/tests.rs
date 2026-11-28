@@ -978,10 +978,12 @@ fn allocate_jobs_skips_active_leases_before_enforcing_limit() {
 
     let parse_docs = HashMap::new();
     let final_failure_keys = std::collections::HashSet::new();
+    let prioritized_content_ids = std::collections::HashSet::new();
     let selection_input = super::JobSelectionInput {
         parse_docs: &parse_docs,
         final_failure_keys: &final_failure_keys,
         active_leases: &active_leases,
+        prioritized_content_ids: &prioritized_content_ids,
         hidden_cache_ttl_hours: 24,
         active_parse_refresh_minutes: 15,
         active_refresh_now: now,
@@ -1188,11 +1190,13 @@ fn fflogs_jobs_sort_globally_across_listings_and_populate_manifest_metadata() {
 
     let active_leases = std::collections::HashSet::new();
     let final_failure_keys = std::collections::HashSet::new();
+    let prioritized_content_ids = std::collections::HashSet::new();
     let (batches, _) = super::prepare_listing_job_batches(&listings, &active_leases);
     let selection_input = super::JobSelectionInput {
         parse_docs: &parse_docs,
         final_failure_keys: &final_failure_keys,
         active_leases: &active_leases,
+        prioritized_content_ids: &prioritized_content_ids,
         hidden_cache_ttl_hours: 24,
         active_parse_refresh_minutes: 15,
         active_refresh_now: now,
@@ -1411,4 +1415,46 @@ url = "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=50&connectTimeoutMS=50"
     assert_eq!(rej_json["status"], "partial");
     assert_eq!(rej_json["accepted"], 0);
     assert_eq!(rej_json["rejected"], 1);
+}
+
+#[test]
+fn prepare_listings_needing_fetch_sorts_prioritized_content_ids_first() {
+    let now = Utc::now();
+    let mut listing = crate::web::test_support::sample_listing();
+    listing.id = 1;
+    listing.duty = 1010;
+    listing.category = crate::listing::DutyCategory::HighEndDuty;
+    listing.home_world = 73;
+    listing.current_world = 73;
+    listing.created_world = 73;
+    listing.jobs_present = vec![19, 24, 0, 0, 0, 0, 0, 0];
+    listing.member_jobs = vec![19, 24];
+    listing.member_content_ids = vec![1001, 1002];
+
+    let listings = vec![crate::listing_container::QueriedListing {
+        created_at: now,
+        updated_at: now,
+        updated_minute: now,
+        time_left: 1000.0,
+        expires_at_timestamp: None,
+        listing,
+    }];
+    let active_leases = std::collections::HashSet::new();
+    let final_failure_keys = std::collections::HashSet::new();
+    let parse_docs = HashMap::new();
+    let prioritized_content_ids = std::collections::HashSet::from([1002u64]);
+
+    let (batches, _) = super::prepare_listing_job_batches(&listings, &active_leases);
+    let selection_input = super::JobSelectionInput {
+        parse_docs: &parse_docs,
+        final_failure_keys: &final_failure_keys,
+        active_leases: &active_leases,
+        prioritized_content_ids: &prioritized_content_ids,
+        hidden_cache_ttl_hours: 24,
+        active_parse_refresh_minutes: 15,
+        active_refresh_now: now,
+    };
+
+    let (_, needing_ids, _) = super::prepare_listings_needing_fetch(batches, &selection_input);
+    assert_eq!(needing_ids, vec![1002, 1001]);
 }

@@ -658,6 +658,7 @@ struct ProtectedEndpointCapabilities {
     tomestone_jobs: ProtectedEndpointCapability,
     tomestone_results: ProtectedEndpointCapability,
     tomestone_leases_abandon: ProtectedEndpointCapability,
+    plugin_enrichment: ProtectedEndpointCapability,
 }
 
 #[derive(Debug, serde::Serialize, Clone)]
@@ -880,6 +881,13 @@ fn issue_protected_endpoint_capabilities(
             state,
             client_id,
             CapabilityScope::TomestoneLeasesAbandon,
+            None,
+            expires_at,
+        )?,
+        plugin_enrichment: issue_capability(
+            state,
+            client_id,
+            CapabilityScope::PluginEnrichment,
             None,
             expires_at,
         )?,

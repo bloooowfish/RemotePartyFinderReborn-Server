@@ -7,7 +7,7 @@ use crate::web::parse_ingest_common::{
     should_dispatch_for_worker_region,
 };
 
-pub(super) fn normalized_lease_key(
+pub(in crate::web) fn normalized_lease_key(
     content_id: u64,
     zone_id: u32,
     difficulty_id: i32,
@@ -17,6 +17,26 @@ pub(super) fn normalized_lease_key(
         zone_id,
         difficulty_id,
     }
+}
+
+pub(in crate::web) fn is_fflogs_zone_cache_due(
+    zone_cache: Option<&crate::mongo::ZoneCache>,
+    hidden_ttl_hours: i64,
+    active_refresh_minutes: i64,
+    now: DateTime<Utc>,
+) -> bool {
+    let Some(cache) = zone_cache else {
+        return true;
+    };
+    if cache.effective_fflogs_fetched_at().is_none() {
+        return true;
+    }
+    crate::fflogs::cache::is_zone_cache_refresh_due_for_active_listing(
+        cache,
+        hidden_ttl_hours,
+        active_refresh_minutes,
+        now,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -147,7 +167,7 @@ pub(super) fn active_fflogs_fetch_candidates(
     }
 }
 
-pub(super) fn try_build_fflogs_job_from_player(
+pub(in crate::web) fn try_build_fflogs_job_from_player(
     player: &crate::player::Player,
     worker_region: Option<FflogsWorkerRegion>,
     listing_anchor_world: u16,

@@ -493,11 +493,13 @@ fn prepare_and_assemble_dispatches_dual_ultimates_independently_without_candidat
 
     // Final failure on 1073 for 101 doesn't affect 1074 for 101.
     let final_failures = HashSet::from([(101, 59, 100, 1073)]);
+    let empty_priority = HashSet::new();
     let (prepared, needing_ids) = prepare_tomestone_listings_needing_fetch(
         batches,
         &parse_docs,
         &final_failures,
         &active_leases,
+        &empty_priority,
         60,
         now,
     );
@@ -1008,6 +1010,7 @@ fn assemble_tomestone_jobs_skips_zero_and_invalid_home_world_players() {
         &HashMap::new(),
         &HashSet::new(),
         &HashSet::new(),
+        &HashSet::new(),
         60,
         Utc::now(),
     );
@@ -1073,6 +1076,7 @@ fn tomestone_jobs_sort_globally_across_listings_and_populate_metadata() {
     let (prepared, needing_ids) = prepare_tomestone_listings_needing_fetch(
         batches,
         &parse_docs,
+        &HashSet::new(),
         &HashSet::new(),
         &HashSet::new(),
         60,
@@ -1279,4 +1283,23 @@ fn prepare_tomestone_listing_batches_caps_by_slots_available_and_skips_empty_slo
         prepare_tomestone_listing_batches(&[container], &HashSet::new());
     assert_eq!(batches.len(), 1);
     assert_eq!(member_ids, vec![101, 103]);
+}
+
+#[test]
+fn prepare_tomestone_listings_needing_fetch_sorts_prioritized_content_ids_first() {
+    let now = Utc::now();
+    let listings = vec![sample_queried_listing(1069, 73, vec![101, 102])];
+    let (batches, _) = prepare_tomestone_listing_batches(&listings, &HashSet::new());
+    let prioritized_content_ids = HashSet::from([102u64]);
+
+    let (_, needing_ids) = prepare_tomestone_listings_needing_fetch(
+        batches,
+        &HashMap::new(),
+        &HashSet::new(),
+        &HashSet::new(),
+        &prioritized_content_ids,
+        60,
+        now,
+    );
+    assert_eq!(needing_ids, vec![102, 101]);
 }

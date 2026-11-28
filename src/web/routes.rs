@@ -9,7 +9,7 @@ use warp::{
 
 use super::ingest_guard::{self, CapabilityScope, GuardContext, GuardError, IngestEndpoint};
 use super::State;
-use super::{contribute, fflogs_ingest, tomestone_ingest};
+use super::{contribute, fflogs_ingest, plugin_enrichment, tomestone_ingest};
 use crate::listing::PartyFinderListing;
 use crate::player::{UploadableCharacterIdentity, UploadablePlayer};
 
@@ -139,8 +139,34 @@ pub fn router(state: Arc<State>) -> BoxedFilter<(impl Reply,)> {
         .or(contribute_tomestone_jobs(Arc::clone(&state)))
         .or(contribute_tomestone_results(Arc::clone(&state)))
         .or(contribute_tomestone_leases_abandon(Arc::clone(&state)))
+        .or(plugin_listings_enrichment(Arc::clone(&state)))
+        .or(plugin_party_enrichment(Arc::clone(&state)))
         .or(crate::api::internal_routes(Arc::clone(&state)))
         .or(crate::api::api(Arc::clone(&state)))
+        .boxed()
+}
+
+/// Secondary listener router requiring a valid `x-rpf-relay-secret` header on every request.
+pub fn relay_only_router(state: Arc<State>) -> BoxedFilter<(impl Reply,)> {
+    let guard_state = Arc::clone(&state);
+    warp::header::headers_cloned()
+        .and_then(move |headers: HeaderMap| {
+            let state = Arc::clone(&guard_state);
+            async move {
+                let expected = state.ingest_security.trusted_relay_shared_secret.as_str();
+                if ingest_guard::has_valid_relay_secret(&headers, expected) {
+                    Ok::<(), Rejection>(())
+                } else {
+                    Err(warp::reject::custom(PreAuthGuardRejection(
+                        GuardError::Forbidden("trusted relay required"),
+                    )))
+                }
+            }
+        })
+        .and(router(state))
+        .map(|_: (), reply| warp::Reply::into_response(reply))
+        .recover(recover_pre_auth_guard)
+        .unify()
         .boxed()
 }
 
@@ -382,6 +408,46 @@ fn contribute_tomestone_leases_abandon(state: Arc<State>) -> BoxedFilter<(impl R
                 tomestone_ingest::contribute_tomestone_leases_abandon_handler_with_guard(
                     state, headers, ctx, leases,
                 )
+            },
+        ));
+    warp::post().and(route).boxed()
+}
+
+fn plugin_listings_enrichment(state: Arc<State>) -> BoxedFilter<(impl Reply,)> {
+    let max_body = state.max_body_bytes_plugin_enrichment;
+    let route = warp::path("api")
+        .and(warp::path("plugin"))
+        .and(warp::path("listings-enrichment"))
+        .and(warp::path::end())
+        .and(post_authorized_json_filter(
+            state,
+            IngestEndpoint::PluginListingsEnrichment,
+            "/api/plugin/listings-enrichment",
+            max_body,
+            false,
+            Some(CapabilityScope::PluginEnrichment),
+            |state, _headers, ctx, req: plugin_enrichment::ListingsEnrichmentRequest| {
+                plugin_enrichment::listings_enrichment_handler_with_guard(state, ctx, req)
+            },
+        ));
+    warp::post().and(route).boxed()
+}
+
+fn plugin_party_enrichment(state: Arc<State>) -> BoxedFilter<(impl Reply,)> {
+    let max_body = state.max_body_bytes_plugin_enrichment;
+    let route = warp::path("api")
+        .and(warp::path("plugin"))
+        .and(warp::path("party-enrichment"))
+        .and(warp::path::end())
+        .and(post_authorized_json_filter(
+            state,
+            IngestEndpoint::PluginPartyEnrichment,
+            "/api/plugin/party-enrichment",
+            max_body,
+            false,
+            Some(CapabilityScope::PluginEnrichment),
+            |state, _headers, ctx, req: plugin_enrichment::PartyEnrichmentRequest| {
+                plugin_enrichment::party_enrichment_handler_with_guard(state, ctx, req)
             },
         ));
     warp::post().and(route).boxed()
@@ -741,5 +807,61 @@ mod tests {
             .reply(&route)
             .await;
         assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn relay_only_router_enforces_trusted_relay_secret_before_inner_routes() {
+        let config: crate::config::Config = toml::from_str(
+            r#"
+[web]
+host = "127.0.0.1:8000"
+relay_host = "127.0.0.1:8001"
+trusted_relay_shared_secret = "test-relay-secret"
+ingest_require_signature = true
+ingest_shared_secret = "test-shared-secret"
+
+[mongo]
+url = "mongodb://127.0.0.1:27017"
+"#,
+        )
+        .expect("config should parse");
+        let mongo = mongodb::Client::with_uri_str(&config.mongo.url)
+            .await
+            .expect("mongo client should construct");
+        let state = super::State::from_config(Arc::new(config), mongo)
+            .expect("state should construct");
+        let route = super::relay_only_router(state);
+
+        let missing_health = warp::test::request()
+            .method("GET")
+            .path("/api/health")
+            .reply(&route)
+            .await;
+        assert_eq!(missing_health.status(), StatusCode::FORBIDDEN);
+
+        let wrong_health = warp::test::request()
+            .method("GET")
+            .path("/api/health")
+            .header("x-rpf-relay-secret", "wrong-secret")
+            .reply(&route)
+            .await;
+        assert_eq!(wrong_health.status(), StatusCode::FORBIDDEN);
+
+        let ok_health = warp::test::request()
+            .method("GET")
+            .path("/api/health")
+            .header("x-rpf-relay-secret", "test-relay-secret")
+            .reply(&route)
+            .await;
+        assert_eq!(ok_health.status(), StatusCode::OK);
+
+        let blocked_plugin = warp::test::request()
+            .method("POST")
+            .path("/api/plugin/listings-enrichment")
+            .header("content-type", "application/json")
+            .body(r#"{"items":[]}"#)
+            .reply(&route)
+            .await;
+        assert_eq!(blocked_plugin.status(), StatusCode::FORBIDDEN);
     }
 }

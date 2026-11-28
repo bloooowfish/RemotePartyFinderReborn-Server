@@ -2,20 +2,18 @@ use std::{
     cmp::Ordering as CmpOrdering,
     collections::HashMap,
     future::Future,
-    sync::{atomic::Ordering as AtomicOrdering, Arc},
+    sync::Arc,
     time::Duration,
 };
 
 use crate::fflogs::PhaseProgress;
-use crate::mongo::{
-    get_current_listings, get_parse_docs, get_players_by_content_ids, ParseCacheDoc,
-};
+use crate::mongo::{get_current_listings, get_parse_docs, ParseCacheDoc};
 use crate::sestring_ext::SeStringExt;
 use crate::{ffxiv::Language, listing_container::QueriedListing, web::State};
 
 const LISTINGS_CURRENT_QUERY_TIMEOUT: Duration = Duration::from_secs(4);
-const LISTINGS_PLAYER_LOOKUP_TIMEOUT: Duration = Duration::from_millis(1_500);
-const LISTINGS_PARSE_DOC_LOOKUP_TIMEOUT: Duration = Duration::from_millis(1_500);
+pub(crate) const LISTINGS_PLAYER_LOOKUP_TIMEOUT: Duration = Duration::from_millis(1_500);
+pub(crate) const LISTINGS_PARSE_DOC_LOOKUP_TIMEOUT: Duration = Duration::from_millis(1_500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnrichmentFallbackMode {
@@ -23,17 +21,18 @@ pub enum EnrichmentFallbackMode {
     RequireCompleteEnrichment,
 }
 
-fn is_known_member_name(name: &str) -> bool {
+pub(crate) fn is_known_member_name(name: &str) -> bool {
     let trimmed = name.trim();
     !trimmed.is_empty()
         && !trimmed.eq_ignore_ascii_case("Unknown Member")
         && !trimmed.eq_ignore_ascii_case("Party Leader")
 }
 
-fn should_lookup_member_fflogs_displays(player: &crate::player::Player) -> bool {
+pub(crate) fn should_lookup_member_fflogs_displays(player: &crate::player::Player) -> bool {
     player.home_world != 0 && is_known_member_name(&player.name)
 }
 
+#[cfg(test)]
 fn encode_fflogs_path_segment(input: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
@@ -56,7 +55,6 @@ fn encode_fflogs_path_segment(input: &str) -> String {
 #[derive(Debug)]
 pub struct RenderableListing {
     pub container: QueriedListing,
-    pub members: Vec<RenderableMember>,
     pub leader_parse: ParseDisplay,
     pub leader_progress: ProgressDisplay,
 }
@@ -108,7 +106,7 @@ impl ParseDisplay {
         }
     }
 
-    fn none() -> Self {
+    pub(crate) fn none() -> Self {
         Self::new(
             None,
             "parse-none".to_string(),
@@ -209,6 +207,7 @@ impl ProgressDisplay {
     }
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 pub struct RenderableMember {
     pub job_id: u8,
@@ -220,6 +219,7 @@ pub struct RenderableMember {
     pub identity_fallback: bool,
 }
 
+#[cfg(test)]
 impl RenderableMember {
     pub fn job_code(&self) -> Option<&'static str> {
         crate::ffxiv::JOBS
@@ -264,7 +264,7 @@ impl RenderableMember {
     }
 }
 
-async fn bounded_listing_lookup_result<T, Fut>(
+pub(crate) async fn bounded_listing_lookup_result<T, Fut>(
     lookup: &'static str,
     timeout: Duration,
     future: Fut,
@@ -300,6 +300,7 @@ where
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 pub(crate) async fn fetch_listing_enrichment<P, PFut, D, DFut>(
     has_content_ids: bool,
     fallback_mode: EnrichmentFallbackMode,
@@ -333,6 +334,7 @@ where
     }
 }
 
+#[cfg(test)]
 fn is_member_leader(leader_content_id: u64, member_content_id: u64, slot_index: usize) -> bool {
     if leader_content_id != 0 {
         member_content_id == leader_content_id
@@ -341,6 +343,7 @@ fn is_member_leader(leader_content_id: u64, member_content_id: u64, slot_index: 
     }
 }
 
+#[cfg(test)]
 fn resolve_member_player(
     players: &HashMap<u64, crate::player::Player>,
     uid: u64,
@@ -394,7 +397,7 @@ fn resolve_member_player(
 /// - Progress (boss remaining HP %)
 /// - Hidden 처리
 #[allow(clippy::too_many_arguments)]
-fn lookup_fflogs_displays(
+pub(crate) fn lookup_fflogs_displays(
     parse_docs: &HashMap<u64, ParseCacheDoc>,
     content_id: u64,
     zone_id: u32,
@@ -478,6 +481,7 @@ pub(crate) fn reconcile_slot_state(
     }
 }
 
+#[cfg(test)]
 fn unknown_mismatched_player() -> crate::player::Player {
     crate::player::Player {
         content_id: 0,
@@ -490,6 +494,7 @@ fn unknown_mismatched_player() -> crate::player::Player {
     }
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn build_listing_members_and_leader_parse(
     listing: &crate::listing::PartyFinderListing,
@@ -604,6 +609,53 @@ fn build_listing_members_and_leader_parse(
     )
 }
 
+fn is_leader_slot_empty(listing: &crate::listing::PartyFinderListing) -> bool {
+    let leader_content_id = listing.leader_content_id;
+    if leader_content_id == 0 {
+        return false;
+    }
+    let slot_limit = active_member_slot_limit(listing);
+    listing
+        .member_content_ids
+        .iter()
+        .take(slot_limit)
+        .enumerate()
+        .any(|(i, &id)| {
+            id > 0
+                && id as u64 == leader_content_id
+                && reconcile_slot_state(listing, i) == ReconciledSlotState::Empty
+        })
+}
+
+pub(crate) fn is_eligible_for_leader_parse_lookup(
+    listing: &crate::listing::PartyFinderListing,
+    leader_name: &str,
+) -> bool {
+    listing.high_end()
+        && listing.fflogs_encounter().is_some()
+        && listing.leader_content_id != 0
+        && !is_leader_slot_empty(listing)
+        && listing.home_world != 0
+        && is_known_member_name(leader_name)
+}
+
+pub(crate) fn collect_leader_parse_content_ids(
+    containers: &[QueriedListing],
+    lang: Language,
+) -> Vec<u64> {
+    let mut leader_ids: Vec<u64> = containers
+        .iter()
+        .filter_map(|container| {
+            let leader_name = container.listing.name.full_text(&lang);
+            is_eligible_for_leader_parse_lookup(&container.listing, &leader_name)
+                .then_some(container.listing.leader_content_id)
+        })
+        .collect();
+    leader_ids.sort_unstable();
+    leader_ids.dedup();
+    leader_ids
+}
+
 pub(crate) async fn build_renderable_listings_with_policy(
     state: Arc<State>,
     fallback_mode: EnrichmentFallbackMode,
@@ -639,123 +691,52 @@ pub(crate) async fn build_renderable_listings_with_policy(
                     })
             });
 
-            // Collect all active (non-reconciled-empty) member IDs + leader IDs
-            let mut all_content_ids: Vec<u64> = containers
-                .iter()
-                .flat_map(|l| {
-                    let listing = &l.listing;
-                    let slot_limit = active_member_slot_limit(listing);
-                    let member_ids = listing
-                        .member_content_ids
-                        .iter()
-                        .take(slot_limit)
-                        .enumerate()
-                        .filter_map(move |(i, &id)| {
-                            if id <= 0
-                                || !matches!(
-                                    reconcile_slot_state(listing, i),
-                                    ReconciledSlotState::Matched { .. }
-                                )
-                            {
-                                None
-                            } else {
-                                Some(id as u64)
-                            }
-                        });
-                    let leader_id = std::iter::once(listing.leader_content_id);
-                    member_ids.chain(leader_id)
-                })
-                .filter(|&id| id != 0)
-                .collect();
-            all_content_ids.sort_unstable();
-            all_content_ids.dedup();
-
-            // Fetch players and parse docs concurrently; preserve stale snapshot when configured.
-            let (players_list, all_parse_docs) = fetch_listing_enrichment(
-                !all_content_ids.is_empty(),
-                fallback_mode,
-                || get_players_by_content_ids(state.players_collection(), &all_content_ids),
-                || get_parse_docs(state.parse_collection(), &all_content_ids),
-            )
-            .await?;
-            let players: HashMap<u64, crate::player::Player> = players_list
-                .into_iter()
-                .map(|p| (p.content_id, p))
-                .collect();
-            // Match players to listings with job info
-            let mut renderable_containers = Vec::new();
-            let mut leader_fallback_total = 0usize;
-            let mut leader_fallback_listing_count = 0usize;
-
-            for container in containers {
-                // Determine FFLogs Zone ID/Encounter ID
-                let high_end = container.listing.high_end();
-                let fflogs_info = if high_end {
-                    container.listing.fflogs_encounter()
-                } else {
-                    None
-                };
-
-                let (zone_id, difficulty_id, encounter_id, secondary_encounter_id) =
-                    if let Some(info) = fflogs_info {
-                        (
-                            info.zone_id,
-                            info.difficulty_id.unwrap_or(0) as i32,
-                            info.encounter_id,
-                            info.secondary_encounter_id,
-                        )
-                    } else {
-                        (0, 0, 0, None)
-                    };
-
-                let leader_name_text = container.listing.name.full_text(&lang);
-                let zone_key = crate::fflogs::make_zone_cache_key(zone_id, difficulty_id);
-
-                let (members, leader_parse, leader_progress, listing_leader_fallback_hits) =
-                    build_listing_members_and_leader_parse(
-                        &container.listing,
-                        &players,
-                        &all_parse_docs,
-                        zone_id,
-                        &zone_key,
-                        encounter_id,
-                        secondary_encounter_id,
-                        &leader_name_text,
-                    );
-
-                if listing_leader_fallback_hits > 0 {
-                    leader_fallback_total += listing_leader_fallback_hits;
-                    leader_fallback_listing_count += 1;
-
-                    tracing::debug!(
-                        listing_id = container.listing.id,
-                        leader_content_id = container.listing.leader_content_id,
-                        fallback_hits = listing_leader_fallback_hits,
-                        "members: applied leader metadata fallback",
-                    );
+            // Fetch parse docs for eligible high-end listing leaders only (no party member rows).
+            let leader_content_ids = collect_leader_parse_content_ids(&containers, lang);
+            let leader_parse_docs = if leader_content_ids.is_empty() {
+                HashMap::new()
+            } else {
+                let lookup_res = bounded_listing_lookup_result(
+                    "parse docs",
+                    LISTINGS_PARSE_DOC_LOOKUP_TIMEOUT,
+                    get_parse_docs(state.parse_collection(), &leader_content_ids),
+                )
+                .await;
+                match fallback_mode {
+                    EnrichmentFallbackMode::RequireCompleteEnrichment => lookup_res?,
+                    EnrichmentFallbackMode::AllowFallback => lookup_res.unwrap_or_default(),
                 }
+            };
+
+            let mut renderable_containers = Vec::with_capacity(containers.len());
+            for container in containers {
+                let leader_name_text = container.listing.name.full_text(&lang);
+                let (leader_parse, leader_progress) =
+                    if is_eligible_for_leader_parse_lookup(&container.listing, &leader_name_text) {
+                        if let Some(info) = container.listing.fflogs_encounter() {
+                            let difficulty_id = info.difficulty_id.unwrap_or(0) as i32;
+                            let zone_key =
+                                crate::fflogs::make_zone_cache_key(info.zone_id, difficulty_id);
+                            lookup_fflogs_displays(
+                                &leader_parse_docs,
+                                container.listing.leader_content_id,
+                                info.zone_id,
+                                &zone_key,
+                                info.encounter_id,
+                                info.secondary_encounter_id,
+                            )
+                        } else {
+                            (ParseDisplay::none(), ProgressDisplay::default())
+                        }
+                    } else {
+                        (ParseDisplay::none(), ProgressDisplay::default())
+                    };
 
                 renderable_containers.push(RenderableListing {
                     container,
-                    members,
                     leader_parse,
                     leader_progress,
                 });
-            }
-
-            if leader_fallback_total > 0 {
-                let batch_fallback_hits = leader_fallback_total as u64;
-                let total_fallback_hits = state
-                    .fflogs_leader_fallback_total
-                    .fetch_add(batch_fallback_hits, AtomicOrdering::Relaxed)
-                    + batch_fallback_hits;
-
-                tracing::info!(
-                    listing_count = leader_fallback_listing_count,
-                    fallback_hits = leader_fallback_total,
-                    cumulative_fallback_hits = total_fallback_hits,
-                    "members: leader metadata fallback used in listings response",
-                );
             }
 
             Ok(renderable_containers)
